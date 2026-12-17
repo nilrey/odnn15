@@ -46,8 +46,6 @@ def main(cml_project_name: str, cml_task_name: str,
 
     # Пути к директориям
     models_dir = task.get_parameter("models_dir", default="models")
-    data_input_dir = task.get_parameter("data_input_dir", default="data/input/006")
-    data_output_dir = task.get_parameter("data_output_dir", default="data/output/006")
 
     model = YOLO(f'{models_dir}/{model_name}.pt')
 
@@ -86,7 +84,11 @@ def main(cml_project_name: str, cml_task_name: str,
 
     color_yellow = (0, 255, 255)
 
-    classes_statistics = [{"name":"person", "count":0}, {"name":"car", "count":0}]
+    # classes_statistics = [{"name":"person", "count":0}, {"name":"car", "count":0}]
+    classes_statistics = [
+        {"name": "person", "count": 0, "unique_ids": set()},
+        {"name": "car", "count": 0, "unique_ids": set()}
+    ]
     classes_indexes = set(classes_indexes)  # Конвертируем список в множество для фильтрации классов
     task.set_parameter("allowed_classes", list(classes_indexes))
 
@@ -99,10 +101,10 @@ def main(cml_project_name: str, cml_task_name: str,
     
     # Для отслеживания уникальных объектов
     unique_object_ids = set()
-    unique_objects_cumulative = []  # Для хранения нарастающего итога уникальных объектов
+    unique_objects_cumulative = []  # подсчет уникальных объектов
     
     # Массив для подсчета объектов по диапазонам confidence
-    # Индексы: 0: 0.5-0.6, 1: 0.6-0.7, 2: 0.7-0.8, 3: 0.8-0.9, 4: 0.9-1.0
+    # Индексы: 0: [0.5-0.6], 1: [0.6-0.7], 2: [0.7-0.8], 3: [0.8-0.9], 4: [0.9-1.0]
     confidence_distribution = [0, 0, 0, 0, 0]
     
     while cap.isOpened():
@@ -123,20 +125,31 @@ def main(cml_project_name: str, cml_task_name: str,
             for i, box in enumerate(results[0].boxes):
                 conf = box.conf[0]
                 class_index = int(box.cls[0])
+                detected_class_ids.add(class_index) # добавляем код расспознанного класса
                 if class_index in classes_indexes and conf > confidence:
                     objects_in_frame += 1
                     class_name = results[0].names[int(box.cls[0])]
-                    obj_id = int(results[0].boxes.id[i])  # Получаем ID распознанного объекта
+                    obj_id = int(results[0].boxes.id[i])  # Получаем id распознанного объекта
                     conf_proc = math.ceil(conf*100)
                     label = f'{class_name} {obj_id}: {conf_proc}%'
                     xyxy = box.xyxy[0]
-                    if class_index == 0:
-                        classes_statistics[0]["count"] +=1
+                    # делим треки по категориям
+                    if class_index == 0:  # person
+                        cat_idx = 0
+                    elif class_index == 2:  # car
+                        cat_idx = 1
+                    elif class_index == 5:  # car
+                        cat_idx = 1
+                    elif class_index == 7:  # car
+                        cat_idx = 1
                     else:
-                        classes_statistics[1]["count"] +=1
+                        cat_idx = None
 
+                    if cat_idx is not None:
+                        classes_statistics[cat_idx]["count"] += 1 # счетчик 
+                        classes_statistics[cat_idx]["unique_ids"].add(obj_id) # инкремент набора уникальных id   
 
-                    # Добавляем ID в множество уникальных объектов
+                    # Добавляем id в множество уникальных объектов
                     unique_object_ids.add(obj_id)
 
                     # Подсчет объекта по диапазону confidence
@@ -151,7 +164,7 @@ def main(cml_project_name: str, cml_task_name: str,
                     elif 0.9 <= conf <= 1.0:
                         confidence_distribution[4] += 1
 
-                    # Рисуем bounding box и ID на оригинальном кадре
+                    # Рисуем bounding box и id на оригинальном кадре
                     x1, y1, x2, y2 = map(int, xyxy)
                     cv2.rectangle(orig_frame, (x1, y1), (x2, y2), color_yellow, 1)
                     cv2.putText(orig_frame, label, (x1, y1 - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.5, color_yellow, 1)
@@ -276,6 +289,20 @@ def main(cml_project_name: str, cml_task_name: str,
         xaxis="Категория объекта"
     )
 
+    # Распределение обнаруженных треков по категориям
+    categories = [cat["name"] for cat in classes_statistics]
+    unique_tracks = [len(cat["unique_ids"]) for cat in classes_statistics]
+    
+    Logger.current_logger().report_histogram(
+        title="Уникальные треки по категориям объектов",
+        series="Количество уникальных треков",
+        iteration=0,
+        xlabels=categories,
+        values=unique_tracks,
+        yaxis="Количество уникальных треков",
+        xaxis="Категория объекта"
+    )    
+
     # Сохраняем итоговую статистику
     task.get_logger().report_single_value("Всего фреймов", frame_count)
     task.get_logger().report_single_value("Всего объектов на всех фреймах", total_objects_detected)
@@ -285,6 +312,13 @@ def main(cml_project_name: str, cml_task_name: str,
     # Статистика по категориям
     for cat_info in classes_statistics:
         task.get_logger().report_single_value( f"Объекты категории {cat_info['name']}", cat_info['count'])
+
+    # Статистика по уникальным трекам для каждой категории
+    for cat_info in classes_statistics:
+        task.get_logger().report_single_value(
+            f"{cat_info['name']}", 
+            len(cat_info['unique_ids'])
+        )
     
     # Логируем распределение confidence по диапазонам
     for i, label in enumerate(confidence_labels):
@@ -300,31 +334,47 @@ def main(cml_project_name: str, cml_task_name: str,
         print(f"{label}: {confidence_distribution[i]} объектов ({percent:.2f}%)")
     
     print(f"\nОбработанное видео с трекингом сохранено в {output_video}")
-    print(f"Всего обработано фреймов: {frame_count}")
-    print(f"Всего обнаружено объектов: {total_objects_detected}")
-    print(f"Уникальных объектов отслежено: {len(unique_object_ids)}")
+    print(f"Всего фреймов: {frame_count}")
+    print(f"Всего объектов: {total_objects_detected}")
+    print(f"Всего уникальных объектов: {len(unique_object_ids)}")
+
+    # Выводим все распознанные классы
+    print("РАСПОЗНАННЫЕ КЛАССЫ (коды):")
+    print(f"Коды классов: {sorted(detected_class_ids)}")
+    
+    # print("\nНазвания классов:")
+    # for class_id in sorted(detected_class_ids):
+    #     class_name = model.names[class_id]  # Получаем имя из модели
+    #     print(f"  {class_id}: {class_name}")
+    
+
 
     task.close()
 
 if __name__ == "__main__":
     # Инициализируем временную задачу для получения параметров из ClearML
-    # project_name = "ICIE Detection Project New"
-    project_name = "ICIE Poison Model"
-    task_name="Original Yolo12x"
-    # model_default = "yolov8n_freeze_22_epoch_10_lr0_0-0001"
+    project_name = "ICIE Detection Project New"
+    # project_name = "ICIE Poison Model"
     model_default = "yolo12x"
+    # model_default = "yolov8n_freeze_11_epoch_10"
+    # model_default = "yolov8n_freeze_22_epoch_15_lr0_0-0001"
+    # model_default = "yolov8n"
+    task_name=f"Original {model_default}"
     # temp_task = Task.init(
     #     project_name=project_name,
     #     task_name=task_name,
     #     task_type=Task.TaskTypes.inference
     # )
 
+    # отслеживаем все распознанные классы
+    detected_class_ids = set()
+
     # # Получаем параметры из ClearML User Properties
     cml_project_name = project_name
     model_name = model_default
     confidence = 0.5
-    data_input_dir = "data/input/test_poison"
-    data_output_dir = "data/output/test_poison"
+    data_input_dir = "data/input/007"
+    data_output_dir = "data/output/007"
 
     # temp_task.close()
 

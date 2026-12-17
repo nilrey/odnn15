@@ -83,8 +83,7 @@ def main(cml_project_name: str, cml_task_name: str,
         # Сохраняем оригинальный кадр для записи
         orig_frame = frame.copy()
 
-        # Используем модель для анализа текущего кадра с отслеживанием
-        # Используем вычисленный размер, кратный 32
+        # включаем трекирование 
         results = model.track(frame, persist=True, imgsz=model_size, iou=0.4, verbose=False)
 
         objects_in_frame = 0
@@ -264,7 +263,7 @@ def main(cml_project_name: str, cml_task_name: str,
 
 if __name__ == "__main__":
     cml_project_name = "ICIE Detection Project New"
-    model_name = "yolo12x"
+    model_name = "yolo12n"
     confidence = 0.5
 
     current_file = Path(__file__).resolve()
